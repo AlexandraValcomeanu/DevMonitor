@@ -1,5 +1,6 @@
 package com.devmonitor.user.repository;
 
+import com.devmonitor.user.dto.UserProfileResponse;
 import com.devmonitor.user.entity.User;
 import org.springframework.data.jpa.repository.JpaRepository;
 
@@ -11,4 +12,5 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     boolean existsByEmail(String email);
 
+    Optional<UserProfileResponse> findByIdAndEnabledTrue(Long id);
 }

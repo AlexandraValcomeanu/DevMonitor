@@ -36,3 +36,10 @@ logging:
   level:
     root: INFO
     com.devmonitor: DEBUG
+
+app:
+  jwt:
+    issuer: ${JWT_ISSUER:http://localhost:8080}
+    audience: devmonitor-api
+    access-token-expiration: 15m
+    key-directory: ${JWT_KEY_DIRECTORY:${user.home}/.devmonitor/keys}

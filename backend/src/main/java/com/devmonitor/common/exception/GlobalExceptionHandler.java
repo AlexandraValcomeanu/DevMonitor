@@ -12,6 +12,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.springframework.security.authentication.AccountStatusException;
+import org.springframework.security.authentication.BadCredentialsException;
+
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -91,6 +94,22 @@ public class GlobalExceptionHandler {
         );
 
         problem.setTitle("Database error");
+
+        return problem;
+    }
+
+    @ExceptionHandler({
+            BadCredentialsException.class,
+            AccountStatusException.class
+    })
+    public ProblemDetail handleAuthenticationFailure() {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.UNAUTHORIZED,
+                "Invalid email or password"
+        );
+
+        problem.setTitle("Authentication failed");
 
         return problem;
     }
