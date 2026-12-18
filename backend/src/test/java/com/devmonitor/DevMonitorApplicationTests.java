@@ -20,7 +20,27 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.test.context.bean.override.convention.TestBean;
+
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
+import com.devmonitor.auth.service.JwtService;
+import com.devmonitor.common.security.JwtProperties;
+import com.devmonitor.user.enums.UserRole;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+
+import java.time.Instant;
 
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -28,6 +48,9 @@ class DevMonitorApplicationTests {
 
     private static final String REGISTER_PATH = "/api/v1/auth/register";
     private static final String TEST_PASSWORD = "TestPassword123!";
+    private static final String LOGIN_PATH = "/api/v1/auth/login";
+    private static final String PROFILE_PATH = "/api/v1/auth/me";
+    private static final String STATUS_PATH = "/api/v1/system/status";
 
     @Container
     @ServiceConnection
@@ -42,6 +65,28 @@ class DevMonitorApplicationTests {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private JwtService jwtService;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
+
+    @Autowired
+    private JwtEncoder jwtEncoder;
+
+    @Autowired
+    private JwtProperties jwtProperties;
+
+    @TestBean(enforceOverride = true)
+    private KeyPair jwtKeyPair;
+
+    static KeyPair jwtKeyPair() throws NoSuchAlgorithmException {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+
+        return generator.generateKeyPair();
+    }
 
     private final HttpClient httpClient = HttpClient.newHttpClient();
 
@@ -234,6 +279,249 @@ class DevMonitorApplicationTests {
                 .containsExactlyInAnyOrder(201, 409);
 
         assertThat(countUsersByEmail(email)).isEqualTo(1);
+    }
+
+    @Test
+    void shouldLoginAndReturnCurrentUserProfile() throws Exception {
+
+        String email = "login@example.com";
+
+        HttpResponse<String> registration = sendRegistrationRequest(
+                "Login User",
+                email,
+                TEST_PASSWORD
+        );
+
+        assertThat(registration.statusCode()).isEqualTo(201);
+
+        HttpResponse<String> login =
+                sendLoginRequest(email, TEST_PASSWORD);
+
+        assertThat(login.statusCode()).isEqualTo(200);
+
+        String token = JsonPath.read(login.body(), "$.accessToken");
+        String tokenType = JsonPath.read(login.body(), "$.tokenType");
+        Number expiresIn = JsonPath.read(login.body(), "$.expiresIn");
+
+        assertThat(token).isNotBlank();
+        assertThat(tokenType).isEqualTo("Bearer");
+
+        assertThat(expiresIn.longValue())
+                .isEqualTo(jwtProperties.accessTokenExpiration().toSeconds());
+
+        HttpResponse<String> profile =
+                sendAuthenticatedGetRequest(PROFILE_PATH, token);
+
+        assertThat(profile.statusCode()).isEqualTo(200);
+
+        Map<String, Object> data = JsonPath.read(profile.body(), "$");
+
+        assertThat(data)
+                .containsEntry("email", email)
+                .containsEntry("fullName", "Login User")
+                .containsEntry("role", "VIEWER")
+                .containsKeys("id", "createdAt")
+                .doesNotContainKeys("password", "passwordHash");
+    }
+
+    @Test
+    void shouldRejectIncorrectPassword() throws Exception {
+
+        String email = "wrong-password@example.com";
+
+        HttpResponse<String> registration = sendRegistrationRequest(
+                "Password User",
+                email,
+                TEST_PASSWORD
+        );
+
+        assertThat(registration.statusCode()).isEqualTo(201);
+
+        HttpResponse<String> response =
+                sendLoginRequest(email, "WrongPassword123!");
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.body()).doesNotContain("accessToken");
+    }
+
+    @Test
+    void shouldRejectUnknownUser() throws Exception {
+
+        HttpResponse<String> response = sendLoginRequest(
+                "unknown@example.com",
+                TEST_PASSWORD
+        );
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.body()).doesNotContain("accessToken");
+    }
+
+    @Test
+    void shouldRejectDisabledUser() throws Exception {
+
+        String email = "disabled@example.com";
+
+        HttpResponse<String> registration = sendRegistrationRequest(
+                "Disabled User",
+                email,
+                TEST_PASSWORD
+        );
+
+        assertThat(registration.statusCode()).isEqualTo(201);
+
+        int updatedRows = jdbcTemplate.update(
+                "UPDATE users SET enabled = false WHERE email = ?",
+                email
+        );
+
+        assertThat(updatedRows).isEqualTo(1);
+
+        HttpResponse<String> response =
+                sendLoginRequest(email, TEST_PASSWORD);
+
+        assertThat(response.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void shouldRejectProfileRequestWithoutToken() throws Exception {
+
+        HttpResponse<String> response = sendGetRequest(PROFILE_PATH);
+
+        assertThat(response.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void shouldRejectTokenWithModifiedSignature() throws Exception {
+
+        Jwt jwt = jwtService.generateAccessToken(
+                1L,
+                UserRole.VIEWER
+        );
+
+        String token = jwt.getTokenValue();
+
+        int signatureStart = token.lastIndexOf('.') + 1;
+
+        char replacement =
+                token.charAt(signatureStart) == 'A' ? 'B' : 'A';
+
+        String modifiedToken =
+                token.substring(0, signatureStart)
+                        + replacement
+                        + token.substring(signatureStart + 1);
+
+        HttpResponse<String> response =
+                sendAuthenticatedGetRequest(
+                        STATUS_PATH,
+                        modifiedToken
+                );
+
+        assertThat(response.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void shouldRejectExpiredToken() throws Exception {
+
+        Instant now = Instant.now();
+
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .issuer(jwtProperties.issuer())
+                .subject("1")
+                .audience(List.of(jwtProperties.audience()))
+                .issuedAt(now.minusSeconds(1200))
+                .expiresAt(now.minusSeconds(300))
+                .claim("roles", List.of("VIEWER"))
+                .build();
+
+        JwsHeader header = JwsHeader
+                .with(SignatureAlgorithm.RS256)
+                .build();
+
+        String expiredToken = jwtEncoder.encode(
+                JwtEncoderParameters.from(header, claims)
+        ).getTokenValue();
+
+        HttpResponse<String> response =
+                sendAuthenticatedGetRequest(
+                        STATUS_PATH,
+                        expiredToken
+                );
+
+        assertThat(response.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void shouldGenerateAndValidateAccessToken() {
+
+        Jwt generatedToken = jwtService.generateAccessToken(
+                1L,
+                UserRole.VIEWER
+        );
+
+        Jwt decodedToken = jwtDecoder.decode(
+                generatedToken.getTokenValue()
+        );
+
+        assertThat(decodedToken.getSubject())
+                .isEqualTo("1");
+
+        assertThat(decodedToken.getAudience())
+                .contains(jwtProperties.audience());
+
+        assertThat(decodedToken.getClaimAsStringList("roles"))
+                .containsExactly("VIEWER");
+
+        assertThat(decodedToken.getId())
+                .isNotBlank();
+
+        assertThat(decodedToken.getExpiresAt())
+                .isEqualTo(
+                        decodedToken.getIssuedAt()
+                                .plus(jwtProperties.accessTokenExpiration())
+                );
+    }
+
+    private HttpResponse<String> sendLoginRequest(
+            String email,
+            String password
+    ) throws Exception {
+
+        String body = """
+            {
+                "email": "%s",
+                "password": "%s"
+            }
+            """.formatted(email, password);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + LOGIN_PATH))
+                .header("Content-Type", "application/json")
+                .timeout(Duration.ofSeconds(15))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+
+        return httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+        );
+    }
+
+    private HttpResponse<String> sendAuthenticatedGetRequest(
+            String path,
+            String token
+    ) throws Exception {
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + path))
+                .header("Authorization", "Bearer " + token)
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+
+        return httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+        );
     }
 
     private Integer countUsersByEmail(String email) {
