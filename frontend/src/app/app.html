@@ -1,0 +1,33 @@
+<header>
+  <div class="wrap top">
+    <a class="brand" routerLink="/"
+      ><img src="devmonitor.svg" height="36" width="36" alt="" />DevMonitor</a
+    >
+    <nav aria-label="Main">
+      <a
+        routerLink="/"
+        routerLinkActive="active"
+        [routerLinkActiveOptions]="{ exact: true }"
+        ariaCurrentWhenActive="page"
+      >
+        <svg lucideLayoutDashboard></svg>Overview
+      </a>
+      <a routerLink="/history" routerLinkActive="active" ariaCurrentWhenActive="page">
+        <svg lucideHistory></svg>Check history
+      </a>
+    </nav>
+    <button
+      type="button"
+      class="theme"
+      (click)="toggleTheme()"
+      [attr.aria-label]="light() ? 'Switch to dark mode' : 'Switch to light mode'"
+    >
+      @if (light()) {
+        <svg lucideMoon></svg>
+      } @else {
+        <svg lucideSun></svg>
+      }
+    </button>
+  </div>
+</header>
+<main class="wrap"><router-outlet /></main>

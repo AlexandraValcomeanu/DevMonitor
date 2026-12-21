@@ -1,0 +1,31 @@
+<div class="page-title">
+  <h1>Check history</h1>
+  <span class="muted">Last {{ monitor.settings.historyLimit }} checks · This tab only</span>
+</div>
+<section class="card">
+  <h2>DevMonitor API</h2>
+  <table aria-label="Health checks, newest first">
+    <thead>
+      <tr>
+        <th>Time</th>
+        <th>Status</th>
+        <th>HTTP</th>
+        <th>Duration</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (check of newestFirst(); track check) {
+        <tr>
+          <td>{{ check.at | date: 'HH:mm:ss' }}</td>
+          <td [class]="check.state === 'Operational' ? 'ok' : 'failed'">{{ check.state }}</td>
+          <td>{{ check.httpStatus ?? '—' }}</td>
+          <td>{{ check.durationMs }} ms</td>
+        </tr>
+      } @empty {
+        <tr>
+          <td colspan="4">Waiting for the first check…</td>
+        </tr>
+      }
+    </tbody>
+  </table>
+</section>

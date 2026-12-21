@@ -1,0 +1,92 @@
+@let last = monitor.latest();
+@let samples = monitor.checks();
+<div class="page-title">
+  <h1>Service overview</h1>
+  <div class="tools">
+    <label class="inline">
+      <input
+        type="checkbox"
+        [checked]="monitor.automatic()"
+        (change)="monitor.automatic.set(!monitor.automatic())"
+      />
+      Auto-check · {{ monitor.settings.checkIntervalMs / 1000 }}s
+    </label>
+    <button mat-flat-button type="button" [disabled]="monitor.checking()" (click)="monitor.check()">
+      <span class="inline"
+        ><svg lucideRefreshCw></svg>{{ monitor.checking() ? 'Checking…' : 'Check now' }}</span
+      >
+    </button>
+  </div>
+</div>
+
+<section class="hero" aria-label="Service health">
+  <div class="inline service"><svg lucideServer></svg> DevMonitor API</div>
+  <div class="status" role="status" [attr.data-state]="last?.state">
+    <i></i>{{ last?.state ?? 'Checking…' }}
+  </div>
+  <p>
+    {{ last?.description ?? 'Contacting Spring Boot' }}
+    @if (last) {
+      · {{ last.at | date: 'HH:mm:ss' }}
+    }
+  </p>
+</section>
+
+<div class="panels">
+  <section class="card">
+    <div class="row">
+      <h2>Response time</h2>
+      <span class="muted">Last {{ slots.length }} checks</span>
+    </div>
+    <div class="metrics">
+      <strong>{{ last?.durationMs ?? '—' }} <small>ms</small></strong>
+      @if (samples.length) {
+        <span class="muted">Avg {{ average() }} ms</span>
+      }
+    </div>
+    <div class="bars" aria-hidden="true">
+      @for (i of slots; track i) {
+        @let sample = samples[i - slots.length + samples.length];
+        <div class="slot">
+          @if (sample) {
+            <div
+              class="bar"
+              [class.problem]="sample.state !== 'Operational'"
+              [title]="(sample.at | date: 'HH:mm:ss') + ' · ' + sample.durationMs + ' ms'"
+              [style.height.%]="(sample.durationMs / peak()) * 100"
+            ></div>
+          }
+        </div>
+      }
+    </div>
+    <div class="row chart-note muted">
+      <span>{{ samples.length }} {{ samples.length === 1 ? 'check' : 'checks' }} in this tab</span>
+      <a routerLink="/history" class="inline">View history <svg lucideArrowRight></svg></a>
+    </div>
+  </section>
+  <section class="card details">
+    <h2>Latest check</h2>
+    <dl>
+      <div class="row">
+        <dt>Endpoint</dt>
+        <dd>
+          <code>GET {{ monitor.settings.healthUrl }}</code>
+        </dd>
+      </div>
+      <div class="row">
+        <dt>HTTP status</dt>
+        <dd [class.ok]="last?.httpStatus === 200">{{ last?.httpStatus ?? '—' }}</dd>
+      </div>
+      <div class="row">
+        <dt>Checked at</dt>
+        <dd class="inline">
+          <svg lucideClock3></svg>{{ last ? (last.at | date: 'HH:mm:ss') : '—' }}
+        </dd>
+      </div>
+      <div class="row">
+        <dt>Timeout</dt>
+        <dd>{{ monitor.settings.timeoutMs / 1000 }} seconds</dd>
+      </div>
+    </dl>
+  </section>
+</div>
