@@ -1,0 +1,78 @@
+header {
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.top,
+.brand,
+nav,
+nav a {
+  display: flex;
+  align-items: center;
+}
+.top {
+  height: 74px;
+  gap: 64px;
+}
+.brand {
+  gap: 10px;
+  font-size: 21px;
+  font-weight: 720;
+  letter-spacing: -0.85px;
+}
+nav {
+  height: 100%;
+  gap: 30px;
+}
+nav a {
+  height: 100%;
+  position: relative;
+  gap: 9px;
+  color: var(--muted);
+  font-weight: 550;
+  font-size: 14px;
+  &:hover {
+    color: var(--ink);
+  }
+  &.active {
+    color: var(--accent);
+  }
+  &.active::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 -1px;
+    border-radius: 3px;
+    background: var(--accent);
+    height: 3px;
+  }
+}
+.theme {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  svg {
+    width: 20px;
+    height: 20px;
+  }
+  &:hover {
+    border-color: var(--accent);
+  }
+}
+@media (max-width: 700px) {
+  .top {
+    gap: 4px;
+    flex-wrap: wrap;
+    height: auto;
+    padding-top: 14px;
+  }
+  nav {
+    width: 100%;
+    order: 1;
+    height: 50px;
+  }
+}
