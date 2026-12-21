@@ -6,7 +6,8 @@ import java.time.Duration;
 
 @ConfigurationProperties(prefix = "app.refresh-token")
 public record RefreshTokenProperties(
-        Duration expiration
+        Duration expiration,
+        boolean cookieSecure
 ) {
 
     public RefreshTokenProperties {
