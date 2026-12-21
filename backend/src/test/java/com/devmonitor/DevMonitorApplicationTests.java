@@ -1,5 +1,11 @@
 package com.devmonitor;
 
+import com.devmonitor.auth.service.JwtService;
+import com.devmonitor.auth.service.RefreshTokenService;
+import com.devmonitor.common.security.JwtProperties;
+import com.devmonitor.user.entity.User;
+import com.devmonitor.user.enums.UserRole;
+import com.devmonitor.user.repository.UserRepository;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,39 +14,31 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import java.net.HttpCookie;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
-
-import org.springframework.test.context.bean.override.convention.TestBean;
-
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-
-import com.devmonitor.auth.service.JwtService;
-import com.devmonitor.common.security.JwtProperties;
-import com.devmonitor.user.enums.UserRole;
-import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
-
-import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
-
-import java.time.Instant;
 
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -51,6 +49,7 @@ class DevMonitorApplicationTests {
     private static final String LOGIN_PATH = "/api/v1/auth/login";
     private static final String PROFILE_PATH = "/api/v1/auth/me";
     private static final String STATUS_PATH = "/api/v1/system/status";
+    private static final String CSRF_PATH = "/api/v1/auth/csrf";
 
     @Container
     @ServiceConnection
@@ -68,6 +67,12 @@ class DevMonitorApplicationTests {
 
     @Autowired
     private JwtService jwtService;
+
+    @Autowired
+    private RefreshTokenService refreshTokenService;
+
+    @Autowired
+    private UserRepository userRepository;
 
     @Autowired
     private JwtDecoder jwtDecoder;
@@ -126,33 +131,42 @@ class DevMonitorApplicationTests {
     void shouldApplyDatabaseMigrations() {
         Integer appliedMigrations = jdbcTemplate.queryForObject(
                 """
-                SELECT COUNT(*)
-                FROM flyway_schema_history
-                WHERE version IN ('1', '2')
-                  AND success = true
-                """,
+                        SELECT COUNT(*)
+                        FROM flyway_schema_history
+                        WHERE version IN ('1', '2', '3')
+                          AND success = true
+                        """,
                 Integer.class
         );
 
         Boolean monitoredEndpointsExists = jdbcTemplate.queryForObject(
                 """
-                SELECT to_regclass('public.monitored_endpoints')
-                    IS NOT NULL
-                """,
+                        SELECT to_regclass('public.monitored_endpoints')
+                            IS NOT NULL
+                        """,
                 Boolean.class
         );
 
         Boolean usersExists = jdbcTemplate.queryForObject(
                 """
-                SELECT to_regclass('public.users')
-                    IS NOT NULL
-                """,
+                        SELECT to_regclass('public.users')
+                            IS NOT NULL
+                        """,
                 Boolean.class
         );
 
-        assertThat(appliedMigrations).isEqualTo(2);
+        Boolean refreshTokensExists = jdbcTemplate.queryForObject(
+                """
+                        SELECT to_regclass('public.refresh_tokens')
+                            IS NOT NULL
+                        """,
+                Boolean.class
+        );
+
+        assertThat(appliedMigrations).isEqualTo(3);
         assertThat(monitoredEndpointsExists).isTrue();
         assertThat(usersExists).isTrue();
+        assertThat(refreshTokensExists).isTrue();
     }
 
     @Test
@@ -251,7 +265,8 @@ class DevMonitorApplicationTests {
     }
 
     @Test
-    void shouldPreventConcurrentDuplicateRegistrations() {
+    void shouldPreventConcurrentDuplicateRegistrations()
+            throws Exception {
         String email = "concurrent@example.com";
 
         String body = createRegistrationBody(
@@ -260,13 +275,15 @@ class DevMonitorApplicationTests {
                 TEST_PASSWORD
         );
 
+        HttpRequest request = createPostRequest(body);
+
         var firstRequest = httpClient.sendAsync(
-                createPostRequest(body),
+                request,
                 HttpResponse.BodyHandlers.ofString()
         );
 
         var secondRequest = httpClient.sendAsync(
-                createPostRequest(body),
+                request,
                 HttpResponse.BodyHandlers.ofString()
         );
 
@@ -481,24 +498,440 @@ class DevMonitorApplicationTests {
                 );
     }
 
+    @Test
+    void shouldRotateSessionAndAcceptNewAccessToken() throws Exception {
+        var login = loginForSessionTest();
+        String originalCookie = refreshCookie(login);
+        assertSessionResponse(login, originalCookie);
+
+        var refreshed = sessionPost("/refresh", originalCookie, true);
+        String newCookie = refreshCookie(refreshed);
+        assertSessionResponse(refreshed, newCookie);
+        assertThat(newCookie.equals(originalCookie)).isFalse();
+
+        String oldJwt = JsonPath.read(login.body(), "$.accessToken");
+        String newJwt = JsonPath.read(refreshed.body(), "$.accessToken");
+        assertThat(newJwt.equals(oldJwt)).isFalse();
+
+        var profile = sendAuthenticatedGetRequest(PROFILE_PATH, newJwt);
+        assertThat(profile.statusCode()).isEqualTo(200);
+        assertThat(jwtDecoder.decode(newJwt).getSubject())
+                .isEqualTo(jwtDecoder.decode(oldJwt).getSubject());
+    }
+
+    @Test
+    void shouldRejectReplayedCookieAndRevokeItsSuccessor() throws Exception {
+        String original = refreshCookie(loginForSessionTest());
+        var refreshed = sessionPost("/refresh", original, true);
+        assertThat(refreshed.statusCode()).isEqualTo(200);
+        String successor = refreshCookie(refreshed);
+
+        var replay = sessionPost("/refresh", original, true);
+        assertThat(replay.statusCode()).isEqualTo(401);
+        assertRefreshCookieCleared(replay);
+
+        assertThat(sessionPost("/refresh", successor, true).statusCode())
+                .isEqualTo(401);
+    }
+
+    @Test
+    void shouldClearCookieAndRevokeSessionOnLogout() throws Exception {
+        String cookie = refreshCookie(loginForSessionTest());
+        var logout = sessionPost("/logout", cookie, true);
+
+        assertThat(logout.statusCode()).isEqualTo(204);
+        assertThat(logout.body()).isEmpty();
+        assertRefreshCookieCleared(logout);
+        assertThat(sessionPost("/refresh", cookie, true).statusCode())
+                .isEqualTo(401);
+    }
+
+    @Test
+    void shouldRejectRefreshWithoutAValidCookie() throws Exception {
+        var missing = sessionPost("/refresh", null, true);
+        assertThat(missing.statusCode()).isEqualTo(401);
+        assertRefreshCookieCleared(missing);
+
+        var invalid = sessionPost("/refresh", "devmonitor_refresh=unknown", true);
+        assertThat(invalid.statusCode()).isEqualTo(401);
+        assertRefreshCookieCleared(invalid);
+    }
+
+    @Test
+    void shouldAllowRepeatedLogoutWithoutCookieWithValidCsrf() throws Exception {
+        var logout = sessionPost("/logout", null, true);
+        assertThat(logout.statusCode()).isEqualTo(204);
+        assertRefreshCookieCleared(logout);
+        assertThat(sessionPost("/logout", null, true).statusCode()).isEqualTo(204);
+    }
+
+    @Test
+    void shouldRequireCsrfForRefreshAndLogoutBeforeChangingSession() throws Exception {
+        String cookie = refreshCookie(loginForSessionTest());
+
+        assertThat(sessionPost("/refresh", cookie, false).statusCode()).isEqualTo(403);
+        assertThat(sessionPost("/logout", cookie, false).statusCode()).isEqualTo(403);
+        assertThat(sessionPost("/refresh", cookie, true).statusCode()).isEqualTo(200);
+    }
+
+    private HttpResponse<String> loginForSessionTest() throws Exception {
+        String email = "session-" + UUID.randomUUID() + "@example.com";
+        userRepository.saveAndFlush(new User(
+                "Session Test", email, passwordEncoder.encode(TEST_PASSWORD)
+        ));
+
+        var login = sendLoginRequest(email, TEST_PASSWORD);
+        assertThat(login.statusCode()).isEqualTo(200);
+        return login;
+    }
+
+    private HttpResponse<String> sessionPost(
+            String endpoint, String refreshCookie, boolean includeCsrfHeader
+    ) throws Exception {
+        String csrf = obtainCsrfToken();
+        String cookies = "XSRF-TOKEN=" + csrf;
+        if (refreshCookie != null) {
+            cookies += "; " + refreshCookie;
+        }
+
+        var request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/api/v1/auth" + endpoint))
+                .header("Cookie", cookies)
+                .timeout(Duration.ofSeconds(15))
+                .POST(HttpRequest.BodyPublishers.noBody());
+
+        if (includeCsrfHeader) {
+            request.header("X-XSRF-TOKEN", csrf);
+        }
+
+        return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String refreshCookieHeader(HttpResponse<String> response) {
+        return response.headers().allValues("Set-Cookie").stream()
+                .filter(header -> header.startsWith("devmonitor_refresh="))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing refresh cookie"));
+    }
+
+    private String refreshCookie(HttpResponse<String> response) {
+        return refreshCookieHeader(response).split(";", 2)[0];
+    }
+
+    private void assertSessionResponse(HttpResponse<String> response, String cookie) {
+        assertThat(response.statusCode()).isEqualTo(200);
+        String header = refreshCookieHeader(response);
+        assertThat(header.contains("HttpOnly")).isTrue();
+        assertThat(header.contains("SameSite=Strict")).isTrue();
+        assertThat(header.contains("Path=/api/v1/auth")).isTrue();
+        String value = cookie.substring(cookie.indexOf('=') + 1);
+        assertThat(value.isBlank()).isFalse();
+        assertThat(response.body().contains(value)).isFalse();
+
+        Map<String, Object> body = JsonPath.read(response.body(), "$");
+        assertThat(body.keySet()).containsExactlyInAnyOrder(
+                "accessToken", "tokenType", "expiresIn"
+        );
+        assertThat(body.get("tokenType")).isEqualTo("Bearer");
+        assertThat(((Number) body.get("expiresIn")).longValue())
+                .isEqualTo(jwtProperties.accessTokenExpiration().toSeconds());
+    }
+
+    private void assertRefreshCookieCleared(HttpResponse<String> response) {
+        String header = refreshCookieHeader(response);
+        assertThat(header.startsWith("devmonitor_refresh=;")).isTrue();
+        assertThat(header.contains("Max-Age=0")).isTrue();
+        assertThat(header.contains("Path=/api/v1/auth")).isTrue();
+    }
+
+    @Test
+    void shouldIssueAndStoreHashedRefreshToken() throws Exception {
+
+        Long userId = createRefreshTokenUser();
+
+        RefreshTokenService.IssuedToken token =
+                refreshTokenService.issue(userId);
+
+        assertThat(token.value()).isNotBlank();
+        assertThat(token.value()).hasSize(43);
+        assertThat(token.userId()).isEqualTo(userId);
+        assertThat(token.role()).isEqualTo(UserRole.VIEWER);
+        assertThat(token.expiresAt()).isAfter(Instant.now());
+
+        String storedHash = jdbcTemplate.queryForObject(
+                """
+                        SELECT token_hash
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                        """,
+                String.class,
+                userId
+        );
+
+        String expectedHash = HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256")
+                        .digest(token.value().getBytes(StandardCharsets.UTF_8))
+        );
+
+        assertThat(storedHash).hasSize(64);
+        assertThat(storedHash).isNotEqualTo(token.value());
+        assertThat(storedHash).isEqualTo(expectedHash);
+    }
+
+    @Test
+    void shouldRotateRefreshTokenSuccessfully() {
+
+        Long userId = createRefreshTokenUser();
+
+        var originalToken = refreshTokenService.issue(userId);
+
+        var rotatedToken = refreshTokenService
+                .rotate(originalToken.value())
+                .orElseThrow();
+
+        assertThat(rotatedToken.value())
+                .isNotEqualTo(originalToken.value());
+
+        assertThat(rotatedToken.userId())
+                .isEqualTo(originalToken.userId());
+
+        assertThat(rotatedToken.expiresAt())
+                .isEqualTo(originalToken.expiresAt());
+
+        Integer activeTokens = jdbcTemplate.queryForObject(
+                """
+                        SELECT COUNT(*)
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                          AND used_at IS NULL
+                          AND revoked_at IS NULL
+                          AND expires_at > CURRENT_TIMESTAMP
+                        """,
+                Integer.class,
+                userId
+        );
+
+        assertThat(activeTokens).isEqualTo(1);
+    }
+
+    @Test
+    void shouldRevokeTokenFamilyWhenRefreshTokenIsReused() {
+
+        Long userId = createRefreshTokenUser();
+
+        var originalToken = refreshTokenService.issue(userId);
+
+        var secondSession = refreshTokenService.issue(userId);
+
+        var rotatedToken = refreshTokenService
+                .rotate(originalToken.value())
+                .orElseThrow();
+
+        var reusedTokenResult = refreshTokenService
+                .rotate(originalToken.value());
+
+        assertThat(reusedTokenResult).isEmpty();
+
+        var revokedTokenResult = refreshTokenService
+                .rotate(rotatedToken.value());
+
+        assertThat(revokedTokenResult).isEmpty();
+
+        var secondSessionResult = refreshTokenService
+                .rotate(secondSession.value());
+
+        assertThat(secondSessionResult).isPresent();
+    }
+
+    @Test
+    void shouldRevokeRefreshTokenOnLogout() {
+
+        Long userId = createRefreshTokenUser();
+
+        var token = refreshTokenService.issue(userId);
+
+        refreshTokenService.revoke(token.value());
+
+        var result = refreshTokenService.rotate(token.value());
+
+        assertThat(result).isEmpty();
+
+        Boolean revoked = jdbcTemplate.queryForObject(
+                """
+                        SELECT revoked_at IS NOT NULL
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                        """,
+                Boolean.class,
+                userId
+        );
+
+        assertThat(revoked).isTrue();
+    }
+
+    @Test
+    void shouldRejectExpiredRefreshToken() {
+
+        Long userId = createRefreshTokenUser();
+
+        var token = refreshTokenService.issue(userId);
+
+        jdbcTemplate.update(
+                """
+                        UPDATE refresh_tokens
+                        SET created_at = CURRENT_TIMESTAMP - INTERVAL '8 days',
+                            expires_at = CURRENT_TIMESTAMP - INTERVAL '1 day'
+                        WHERE user_id = ?
+                        """,
+                userId
+        );
+
+        var result = refreshTokenService.rotate(token.value());
+
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    void shouldRejectRefreshTokenForDisabledUser() {
+
+        Long userId = createRefreshTokenUser();
+
+        var token = refreshTokenService.issue(userId);
+
+        jdbcTemplate.update(
+                """
+                        UPDATE users
+                        SET enabled = false
+                        WHERE id = ?
+                        """,
+                userId
+        );
+
+        var result = refreshTokenService.rotate(token.value());
+
+        assertThat(result).isEmpty();
+
+        Boolean revoked = jdbcTemplate.queryForObject(
+                """
+                        SELECT revoked_at IS NOT NULL
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                        """,
+                Boolean.class,
+                userId
+        );
+
+        assertThat(revoked).isTrue();
+    }
+
+    @Test
+    void shouldRejectInvalidRefreshTokens() {
+
+        assertThat(refreshTokenService.rotate(null))
+                .isEmpty();
+
+        assertThat(refreshTokenService.rotate(""))
+                .isEmpty();
+
+        assertThat(refreshTokenService.rotate("   "))
+                .isEmpty();
+
+        assertThat(refreshTokenService.rotate("invalid-refresh-token"))
+                .isEmpty();
+    }
+
+    @Test
+    void shouldGenerateCsrfCookie() throws Exception {
+
+        HttpResponse<String> response = sendGetRequest(CSRF_PATH);
+
+        assertThat(response.statusCode()).isEqualTo(204);
+
+        HttpCookie csrfCookie = response.headers()
+                .allValues("Set-Cookie")
+                .stream()
+                .flatMap(header -> HttpCookie.parse(header).stream())
+                .filter(cookie -> "XSRF-TOKEN".equals(cookie.getName()))
+                .findFirst()
+                .orElseThrow();
+
+        assertThat(csrfCookie.getValue()).isNotBlank();
+
+        assertThat(csrfCookie.isHttpOnly()).isFalse();
+    }
+
+    @Test
+    void shouldRejectLoginWithoutCsrfToken() throws Exception {
+
+        String body = """
+                {
+                    "email": "test@example.com",
+                    "password": "TestPassword123!"
+                }
+                """;
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + LOGIN_PATH))
+                .header("Content-Type", "application/json")
+                .timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+        );
+
+        assertThat(response.statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void shouldRejectInvalidCsrfToken() throws Exception {
+
+        String csrfToken = obtainCsrfToken();
+
+        String body = createRegistrationBody(
+                "CSRF Test User",
+                "csrf@example.com",
+                TEST_PASSWORD
+        );
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + REGISTER_PATH))
+                .header("Content-Type", "application/json")
+                .header("Cookie", "XSRF-TOKEN=" + csrfToken)
+                .header("X-XSRF-TOKEN", "invalid-csrf-token")
+                .timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+        );
+
+        assertThat(response.statusCode()).isEqualTo(403);
+
+        assertThat(countUsersByEmail("csrf@example.com"))
+                .isZero();
+    }
+
     private HttpResponse<String> sendLoginRequest(
             String email,
             String password
     ) throws Exception {
 
         String body = """
-            {
-                "email": "%s",
-                "password": "%s"
-            }
-            """.formatted(email, password);
+                {
+                    "email": "%s",
+                    "password": "%s"
+                }
+                """.formatted(email, password);
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + port + LOGIN_PATH))
-                .header("Content-Type", "application/json")
-                .timeout(Duration.ofSeconds(15))
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
+        HttpRequest request = createCsrfPostRequest(
+                LOGIN_PATH,
+                body
+        );
 
         return httpClient.send(
                 request,
@@ -564,15 +997,10 @@ class DevMonitorApplicationTests {
                 """.formatted(fullName, email, password);
     }
 
-    private HttpRequest createPostRequest(String body) {
-        return HttpRequest.newBuilder()
-                .uri(URI.create(
-                        "http://localhost:" + port + REGISTER_PATH
-                ))
-                .header("Content-Type", "application/json")
-                .timeout(Duration.ofSeconds(15))
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
+    private HttpRequest createPostRequest(String body)
+            throws Exception {
+
+        return createCsrfPostRequest(REGISTER_PATH, body);
     }
 
     private HttpResponse<String> sendGetRequest(String path)
@@ -588,5 +1016,53 @@ class DevMonitorApplicationTests {
                 request,
                 HttpResponse.BodyHandlers.ofString()
         );
+    }
+
+    private Long createRefreshTokenUser() {
+
+        String email = "refresh-" + UUID.randomUUID() + "@example.com";
+
+        User user = new User(
+                "Refresh Token User",
+                email,
+                passwordEncoder.encode(TEST_PASSWORD)
+        );
+
+        return userRepository.saveAndFlush(user).getId();
+    }
+
+    private String obtainCsrfToken() throws Exception {
+
+        HttpResponse<String> response = sendGetRequest(CSRF_PATH);
+
+        assertThat(response.statusCode()).isEqualTo(204);
+
+        return response.headers()
+                .allValues("Set-Cookie")
+                .stream()
+                .flatMap(header -> HttpCookie.parse(header).stream())
+                .filter(cookie -> "XSRF-TOKEN".equals(cookie.getName()))
+                .map(HttpCookie::getValue)
+                .findFirst()
+                .orElseThrow(() ->
+                        new IllegalStateException("CSRF cookie not found")
+                );
+    }
+
+    private HttpRequest createCsrfPostRequest(
+            String path,
+            String body
+    ) throws Exception {
+
+        String csrfToken = obtainCsrfToken();
+
+        return HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", "application/json")
+                .header("Cookie", "XSRF-TOKEN=" + csrfToken)
+                .header("X-XSRF-TOKEN", csrfToken)
+                .timeout(Duration.ofSeconds(15))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
     }
 }

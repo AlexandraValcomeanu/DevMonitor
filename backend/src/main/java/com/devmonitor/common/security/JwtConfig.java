@@ -23,7 +23,10 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 
 @Configuration
-@EnableConfigurationProperties(JwtProperties.class)
+@EnableConfigurationProperties({
+        JwtProperties.class,
+        RefreshTokenProperties.class
+})
 public class JwtConfig {
 
     @Bean
