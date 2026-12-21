@@ -1,5 +1,11 @@
 package com.devmonitor;
 
+import com.devmonitor.auth.service.JwtService;
+import com.devmonitor.auth.service.RefreshTokenService;
+import com.devmonitor.common.security.JwtProperties;
+import com.devmonitor.user.entity.User;
+import com.devmonitor.user.enums.UserRole;
+import com.devmonitor.user.repository.UserRepository;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,6 +14,9 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -16,31 +25,19 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
-
-import org.springframework.test.context.bean.override.convention.TestBean;
-
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-
-import com.devmonitor.auth.service.JwtService;
-import com.devmonitor.common.security.JwtProperties;
-import com.devmonitor.user.enums.UserRole;
-import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
-
-import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
-
-import java.time.Instant;
 
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -68,6 +65,12 @@ class DevMonitorApplicationTests {
 
     @Autowired
     private JwtService jwtService;
+
+    @Autowired
+    private RefreshTokenService refreshTokenService;
+
+    @Autowired
+    private UserRepository userRepository;
 
     @Autowired
     private JwtDecoder jwtDecoder;
@@ -126,33 +129,42 @@ class DevMonitorApplicationTests {
     void shouldApplyDatabaseMigrations() {
         Integer appliedMigrations = jdbcTemplate.queryForObject(
                 """
-                SELECT COUNT(*)
-                FROM flyway_schema_history
-                WHERE version IN ('1', '2')
-                  AND success = true
-                """,
+                        SELECT COUNT(*)
+                        FROM flyway_schema_history
+                        WHERE version IN ('1', '2', '3')
+                          AND success = true
+                        """,
                 Integer.class
         );
 
         Boolean monitoredEndpointsExists = jdbcTemplate.queryForObject(
                 """
-                SELECT to_regclass('public.monitored_endpoints')
-                    IS NOT NULL
-                """,
+                        SELECT to_regclass('public.monitored_endpoints')
+                            IS NOT NULL
+                        """,
                 Boolean.class
         );
 
         Boolean usersExists = jdbcTemplate.queryForObject(
                 """
-                SELECT to_regclass('public.users')
-                    IS NOT NULL
-                """,
+                        SELECT to_regclass('public.users')
+                            IS NOT NULL
+                        """,
                 Boolean.class
         );
 
-        assertThat(appliedMigrations).isEqualTo(2);
+        Boolean refreshTokensExists = jdbcTemplate.queryForObject(
+                """
+                        SELECT to_regclass('public.refresh_tokens')
+                            IS NOT NULL
+                        """,
+                Boolean.class
+        );
+
+        assertThat(appliedMigrations).isEqualTo(3);
         assertThat(monitoredEndpointsExists).isTrue();
         assertThat(usersExists).isTrue();
+        assertThat(refreshTokensExists).isTrue();
     }
 
     @Test
@@ -481,17 +493,213 @@ class DevMonitorApplicationTests {
                 );
     }
 
+    @Test
+    void shouldIssueAndStoreHashedRefreshToken() throws Exception {
+
+        Long userId = createRefreshTokenUser();
+
+        RefreshTokenService.IssuedToken token =
+                refreshTokenService.issue(userId);
+
+        assertThat(token.value()).isNotBlank();
+        assertThat(token.value()).hasSize(43);
+        assertThat(token.userId()).isEqualTo(userId);
+        assertThat(token.role()).isEqualTo(UserRole.VIEWER);
+        assertThat(token.expiresAt()).isAfter(Instant.now());
+
+        String storedHash = jdbcTemplate.queryForObject(
+                """
+                        SELECT token_hash
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                        """,
+                String.class,
+                userId
+        );
+
+        String expectedHash = HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256")
+                        .digest(token.value().getBytes(StandardCharsets.UTF_8))
+        );
+
+        assertThat(storedHash).hasSize(64);
+        assertThat(storedHash).isNotEqualTo(token.value());
+        assertThat(storedHash).isEqualTo(expectedHash);
+    }
+
+    @Test
+    void shouldRotateRefreshTokenSuccessfully() {
+
+        Long userId = createRefreshTokenUser();
+
+        var originalToken = refreshTokenService.issue(userId);
+
+        var rotatedToken = refreshTokenService
+                .rotate(originalToken.value())
+                .orElseThrow();
+
+        assertThat(rotatedToken.value())
+                .isNotEqualTo(originalToken.value());
+
+        assertThat(rotatedToken.userId())
+                .isEqualTo(originalToken.userId());
+
+        assertThat(rotatedToken.expiresAt())
+                .isEqualTo(originalToken.expiresAt());
+
+        Integer activeTokens = jdbcTemplate.queryForObject(
+                """
+                        SELECT COUNT(*)
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                          AND used_at IS NULL
+                          AND revoked_at IS NULL
+                          AND expires_at > CURRENT_TIMESTAMP
+                        """,
+                Integer.class,
+                userId
+        );
+
+        assertThat(activeTokens).isEqualTo(1);
+    }
+
+    @Test
+    void shouldRevokeTokenFamilyWhenRefreshTokenIsReused() {
+
+        Long userId = createRefreshTokenUser();
+
+        var originalToken = refreshTokenService.issue(userId);
+
+        var secondSession = refreshTokenService.issue(userId);
+
+        var rotatedToken = refreshTokenService
+                .rotate(originalToken.value())
+                .orElseThrow();
+
+        var reusedTokenResult = refreshTokenService
+                .rotate(originalToken.value());
+
+        assertThat(reusedTokenResult).isEmpty();
+
+        var revokedTokenResult = refreshTokenService
+                .rotate(rotatedToken.value());
+
+        assertThat(revokedTokenResult).isEmpty();
+
+        var secondSessionResult = refreshTokenService
+                .rotate(secondSession.value());
+
+        assertThat(secondSessionResult).isPresent();
+    }
+
+    @Test
+    void shouldRevokeRefreshTokenOnLogout() {
+
+        Long userId = createRefreshTokenUser();
+
+        var token = refreshTokenService.issue(userId);
+
+        refreshTokenService.revoke(token.value());
+
+        var result = refreshTokenService.rotate(token.value());
+
+        assertThat(result).isEmpty();
+
+        Boolean revoked = jdbcTemplate.queryForObject(
+                """
+                        SELECT revoked_at IS NOT NULL
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                        """,
+                Boolean.class,
+                userId
+        );
+
+        assertThat(revoked).isTrue();
+    }
+
+    @Test
+    void shouldRejectExpiredRefreshToken() {
+
+        Long userId = createRefreshTokenUser();
+
+        var token = refreshTokenService.issue(userId);
+
+        jdbcTemplate.update(
+                """
+                        UPDATE refresh_tokens
+                        SET created_at = CURRENT_TIMESTAMP - INTERVAL '8 days',
+                            expires_at = CURRENT_TIMESTAMP - INTERVAL '1 day'
+                        WHERE user_id = ?
+                        """,
+                userId
+        );
+
+        var result = refreshTokenService.rotate(token.value());
+
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    void shouldRejectRefreshTokenForDisabledUser() {
+
+        Long userId = createRefreshTokenUser();
+
+        var token = refreshTokenService.issue(userId);
+
+        jdbcTemplate.update(
+                """
+                        UPDATE users
+                        SET enabled = false
+                        WHERE id = ?
+                        """,
+                userId
+        );
+
+        var result = refreshTokenService.rotate(token.value());
+
+        assertThat(result).isEmpty();
+
+        Boolean revoked = jdbcTemplate.queryForObject(
+                """
+                        SELECT revoked_at IS NOT NULL
+                        FROM refresh_tokens
+                        WHERE user_id = ?
+                        """,
+                Boolean.class,
+                userId
+        );
+
+        assertThat(revoked).isTrue();
+    }
+
+    @Test
+    void shouldRejectInvalidRefreshTokens() {
+
+        assertThat(refreshTokenService.rotate(null))
+                .isEmpty();
+
+        assertThat(refreshTokenService.rotate(""))
+                .isEmpty();
+
+        assertThat(refreshTokenService.rotate("   "))
+                .isEmpty();
+
+        assertThat(refreshTokenService.rotate("invalid-refresh-token"))
+                .isEmpty();
+    }
+
     private HttpResponse<String> sendLoginRequest(
             String email,
             String password
     ) throws Exception {
 
         String body = """
-            {
-                "email": "%s",
-                "password": "%s"
-            }
-            """.formatted(email, password);
+                {
+                    "email": "%s",
+                    "password": "%s"
+                }
+                """.formatted(email, password);
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create("http://localhost:" + port + LOGIN_PATH))
@@ -588,5 +796,18 @@ class DevMonitorApplicationTests {
                 request,
                 HttpResponse.BodyHandlers.ofString()
         );
+    }
+
+    private Long createRefreshTokenUser() {
+
+        String email = "refresh-" + UUID.randomUUID() + "@example.com";
+
+        User user = new User(
+                "Refresh Token User",
+                email,
+                passwordEncoder.encode(TEST_PASSWORD)
+        );
+
+        return userRepository.saveAndFlush(user).getId();
     }
 }
