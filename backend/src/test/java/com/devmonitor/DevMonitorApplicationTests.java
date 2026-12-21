@@ -8,6 +8,8 @@ import com.devmonitor.user.enums.UserRole;
 import com.devmonitor.user.repository.UserRepository;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -116,7 +118,9 @@ class DevMonitorApplicationTests {
         HttpResponse<String> response =
                 sendGetRequest("/api/v1/system/status");
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertSecurityProblem(response, 401);
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElse(""))
+                .startsWith("Bearer");
     }
 
     @Test
@@ -124,7 +128,98 @@ class DevMonitorApplicationTests {
         HttpResponse<String> response =
                 sendGetRequest("/actuator/info");
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertSecurityProblem(response, 401);
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElse(""))
+                .startsWith("Bearer");
+    }
+
+    @ParameterizedTest(name = "{0} -> system status {1}, actuator info {2}")
+    @CsvSource({
+            "VIEWER,    403, 403",
+            "DEVELOPER, 200, 403",
+            "ADMIN,     200, 200"
+    })
+    void shouldEnforceRolePermissions(
+            UserRole role, int expectedStatus, int expectedInfo
+    ) throws Exception {
+        String email = "rbac-" + UUID.randomUUID() + "@example.com";
+        userRepository.saveAndFlush(new User(
+                "RBAC Test", email, passwordEncoder.encode(TEST_PASSWORD)
+        ));
+
+        // The fixture uses the Testcontainers database. Registration still assigns VIEWER.
+        assertThat(jdbcTemplate.update(
+                "UPDATE users SET role = ? WHERE email = ?", role.name(), email
+        )).isEqualTo(1);
+
+        var login = sendLoginRequest(email, TEST_PASSWORD);
+        assertThat(login.statusCode()).isEqualTo(200);
+        String token = JsonPath.read(login.body(), "$.accessToken");
+
+        var profile = sendAuthenticatedGetRequest(PROFILE_PATH, token);
+        assertThat(profile.statusCode()).isEqualTo(200);
+        String profileRole = JsonPath.read(profile.body(), "$.role");
+        assertThat(profileRole).isEqualTo(role.name());
+
+        var health = sendAuthenticatedGetRequest("/actuator/health", token);
+        assertThat(health.statusCode()).isEqualTo(200);
+
+        var status = sendAuthenticatedGetRequest(STATUS_PATH, token);
+        var info = sendAuthenticatedGetRequest("/actuator/info", token);
+        assertThat(status.statusCode()).isEqualTo(expectedStatus);
+        assertThat(info.statusCode()).isEqualTo(expectedInfo);
+
+        if (expectedStatus == 403) {
+            assertSecurityProblem(status, 403);
+        }
+        if (expectedInfo == 403) {
+            assertSecurityProblem(info, 403);
+        }
+    }
+
+    @Test
+    void shouldUseCurrentRoleWhenRefreshingAfterDemotion() throws Exception {
+        String email = "demotion-" + UUID.randomUUID() + "@example.com";
+        userRepository.saveAndFlush(new User(
+                "Role Change", email, passwordEncoder.encode(TEST_PASSWORD)
+        ));
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE email = ?", email);
+
+        var login = sendLoginRequest(email, TEST_PASSWORD);
+        assertThat(login.statusCode()).isEqualTo(200);
+        String adminToken = JsonPath.read(login.body(), "$.accessToken");
+        assertThat(sendAuthenticatedGetRequest("/actuator/info", adminToken).statusCode())
+                .isEqualTo(200);
+
+        jdbcTemplate.update("UPDATE users SET role = 'VIEWER' WHERE email = ?", email);
+        var refreshed = sessionPost("/refresh", refreshCookie(login), true);
+        assertThat(refreshed.statusCode()).isEqualTo(200);
+        String viewerToken = JsonPath.read(refreshed.body(), "$.accessToken");
+        assertThat(jwtDecoder.decode(viewerToken).getClaimAsStringList("roles"))
+                .containsExactly("VIEWER");
+        assertSecurityProblem(sendAuthenticatedGetRequest("/actuator/info", viewerToken), 403);
+        assertSecurityProblem(sendAuthenticatedGetRequest(STATUS_PATH, viewerToken), 403);
+    }
+
+    @Test
+    void shouldRejectDisabledAccountWhenLoadingProfile() throws Exception {
+        var login = loginForSessionTest();
+        String token = JsonPath.read(login.body(), "$.accessToken");
+        long userId = Long.parseLong(jwtDecoder.decode(token).getSubject());
+        assertThat(jdbcTemplate.update(
+                "UPDATE users SET enabled = false WHERE id = ?", userId
+        )).isEqualTo(1);
+        assertSecurityProblem(sendAuthenticatedGetRequest(PROFILE_PATH, token), 401);
+    }
+
+    private void assertSecurityProblem(HttpResponse<String> response, int status) {
+        assertThat(response.statusCode()).isEqualTo(status);
+        assertThat(response.headers().firstValue("Content-Type").orElse(""))
+                .startsWith("application/problem+json");
+        Map<String, Object> problem = JsonPath.read(response.body(), "$");
+        assertThat(problem).containsEntry("status", status)
+                .containsKeys("title", "detail")
+                .doesNotContainKeys("accessToken", "refreshToken", "trace");
     }
 
     @Test
@@ -404,7 +499,9 @@ class DevMonitorApplicationTests {
 
         HttpResponse<String> response = sendGetRequest(PROFILE_PATH);
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertSecurityProblem(response, 401);
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElse(""))
+                .startsWith("Bearer");
     }
 
     @Test
@@ -433,7 +530,9 @@ class DevMonitorApplicationTests {
                         modifiedToken
                 );
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertSecurityProblem(response, 401);
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElse(""))
+                .startsWith("Bearer");
     }
 
     @Test
@@ -464,7 +563,9 @@ class DevMonitorApplicationTests {
                         expiredToken
                 );
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertSecurityProblem(response, 401);
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElse(""))
+                .startsWith("Bearer");
     }
 
     @Test
@@ -549,7 +650,7 @@ class DevMonitorApplicationTests {
     @Test
     void shouldRejectRefreshWithoutAValidCookie() throws Exception {
         var missing = sessionPost("/refresh", null, true);
-        assertThat(missing.statusCode()).isEqualTo(401);
+        assertSecurityProblem(missing, 401);
         assertRefreshCookieCleared(missing);
 
         var invalid = sessionPost("/refresh", "devmonitor_refresh=unknown", true);

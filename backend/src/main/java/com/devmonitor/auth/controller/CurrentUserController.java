@@ -1,9 +1,9 @@
 package com.devmonitor.auth.controller;
 
-import com.devmonitor.user.dto.UserProfileResponse;
 import com.devmonitor.user.service.UserProfileService;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -24,17 +24,17 @@ public class CurrentUserController {
     }
 
     @GetMapping("/me")
-    public ResponseEntity<UserProfileResponse> getCurrentUser(
+    public ResponseEntity<?> getCurrentUser(
             @AuthenticationPrincipal Jwt jwt
     ) {
-        return userProfileService.findActiveProfile(jwt.getSubject())
-                .map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity
-                        .status(HttpStatus.UNAUTHORIZED)
-                        .header(
-                                HttpHeaders.WWW_AUTHENTICATE,
-                                "Bearer error=\"invalid_token\""
-                        )
-                        .build());
+        var profile = userProfileService.findActiveProfile(jwt.getSubject());
+        if (profile.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .header(HttpHeaders.WWW_AUTHENTICATE, "Bearer error=\"invalid_token\"")
+                    .body(ProblemDetail.forStatusAndDetail(
+                            HttpStatus.UNAUTHORIZED, "A valid access token is required."
+                    ));
+        }
+        return ResponseEntity.ok(profile.get());
     }
 }

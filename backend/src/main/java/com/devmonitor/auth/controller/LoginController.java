@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -38,16 +39,20 @@ public class LoginController {
     }
 
     @PostMapping("/refresh")
-    public ResponseEntity<LoginResponse> refresh(
+    public ResponseEntity<?> refresh(
             @CookieValue(name = RefreshTokenCookieService.COOKIE_NAME, required = false)
             String refreshToken
     ) {
-        return authenticationService.refresh(refreshToken)
-                .map(this::sessionResponse)
-                .orElseGet(() -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                        .cacheControl(CacheControl.noStore())
-                        .header(HttpHeaders.SET_COOKIE, cookieService.clearCookie().toString())
-                        .build());
+        var session = authenticationService.refresh(refreshToken);
+        if (session.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .cacheControl(CacheControl.noStore())
+                    .header(HttpHeaders.SET_COOKIE, cookieService.clearCookie().toString())
+                    .body(ProblemDetail.forStatusAndDetail(
+                            HttpStatus.UNAUTHORIZED, "A valid refresh token is required."
+                    ));
+        }
+        return sessionResponse(session.get());
     }
 
     @PostMapping("/logout")
