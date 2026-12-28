@@ -1,3 +1,4 @@
+import { AuthService } from './core/auth/auth.service';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { App } from './app';
@@ -5,7 +6,16 @@ import { App } from './app';
 describe('App', () => {
   beforeEach(() => {
     localStorage.removeItem('devmonitor.theme');
-    TestBed.configureTestingModule({ imports: [App], providers: [provideRouter([])] });
+    TestBed.configureTestingModule({
+      imports: [App],
+      providers: [
+        provideRouter([]),
+        {
+          provide: AuthService,
+          useValue: { currentUser: () => ({ fullName: 'Alex Test', role: 'VIEWER' }) },
+        },
+      ],
+    });
   });
 
   afterEach(() => localStorage.removeItem('devmonitor.theme'));

@@ -1,33 +1,59 @@
 <header>
   <div class="wrap top">
-    <a class="brand" routerLink="/"
+    <a class="brand" [routerLink]="user() ? '/' : '/login'"
       ><img src="devmonitor.svg" height="36" width="36" alt="" />DevMonitor</a
     >
-    <nav aria-label="Main">
-      <a
-        routerLink="/"
-        routerLinkActive="active"
-        [routerLinkActiveOptions]="{ exact: true }"
-        ariaCurrentWhenActive="page"
-      >
-        <svg lucideLayoutDashboard></svg>Overview
-      </a>
-      <a routerLink="/history" routerLinkActive="active" ariaCurrentWhenActive="page">
-        <svg lucideHistory></svg>Check history
-      </a>
-    </nav>
-    <button
-      type="button"
-      class="theme"
-      (click)="toggleTheme()"
-      [attr.aria-label]="light() ? 'Switch to dark mode' : 'Switch to light mode'"
-    >
-      @if (light()) {
-        <svg lucideMoon></svg>
-      } @else {
-        <svg lucideSun></svg>
+    @if (user()) {
+      <nav aria-label="Main">
+        <a
+          routerLink="/"
+          routerLinkActive="active"
+          [routerLinkActiveOptions]="{ exact: true }"
+          ariaCurrentWhenActive="page"
+        >
+          <svg lucideLayoutDashboard></svg>Overview
+        </a>
+        <a routerLink="/history" routerLinkActive="active" ariaCurrentWhenActive="page">
+          <svg lucideHistory></svg>Check history
+        </a>
+      </nav>
+    }
+    <div class="account">
+      @if (user(); as profile) {
+        <span class="identity"
+          >{{ profile.fullName }} <small>{{ profile.role }}</small></span
+        >
       }
-    </button>
+      <button
+        type="button"
+        class="theme"
+        (click)="toggleTheme()"
+        [attr.aria-label]="light() ? 'Switch to dark mode' : 'Switch to light mode'"
+      >
+        @if (light()) {
+          <svg lucideMoon></svg>
+        } @else {
+          <svg lucideSun></svg>
+        }
+      </button>
+      @if (user() || signingOut()) {
+        <button
+          class="exit inline"
+          type="button"
+          aria-label="Sign out"
+          (click)="signOut()"
+          [disabled]="signingOut()"
+        >
+          <svg lucideLogOut></svg><span>Sign out</span>
+        </button>
+      }
+    </div>
   </div>
 </header>
+@if (logoutError() && !user()) {
+  <p class="wrap warning" role="alert">
+    Signed out locally. The server could not confirm sign-out.
+    <button type="button" (click)="signOut()">Retry sign-out</button>
+  </p>
+}
 <main class="wrap"><router-outlet /></main>

@@ -76,3 +76,72 @@ nav a {
     height: 50px;
   }
 }
+.account {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.identity {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-weight: 550;
+  small {
+    display: block;
+    font-size: 10px;
+    letter-spacing: 1px;
+    margin-top: 3px;
+    color: var(--muted);
+  }
+}
+.exit {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--border);
+  padding: 0 12px;
+  height: 40px;
+  border-radius: 12px;
+  &:hover {
+    border-color: var(--accent);
+  }
+}
+.warning {
+  color: var(--bad);
+  padding-top: 18px;
+  button {
+    background: none;
+    color: inherit;
+    border: 0;
+    text-decoration: underline;
+  }
+}
+@media (max-width: 1030px) {
+  .identity {
+    display: none;
+  }
+  .top {
+    gap: 16px;
+  }
+}
+@media (max-width: 780px) {
+  .exit span {
+    display: none;
+  }
+  .exit {
+    padding: 0 10px;
+  }
+  .top {
+    gap: 4px;
+  }
+  .account {
+    gap: 6px;
+  }
+}
+@media (max-width: 700px) {
+  .top:not(:has(nav)) {
+    padding-bottom: 14px;
+  }
+}

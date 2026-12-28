@@ -1,0 +1,56 @@
+<svg viewBox="0 0 500 352" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <defs>
+    <pattern id="grid" width="36" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#a9acff" opacity=".32"/>
+      <circle cx="19" cy="10" r="1" fill="#a9acff" opacity=".32"/>
+    </pattern>
+    <radialGradient id="glow">
+      <stop stop-color="#7753ff" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#6758ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#7775fc"/><stop offset=".08" stop-color="#4542b3"/>
+      <stop offset=".44" stop-color="#544cce"/><stop offset=".5" stop-color="#827aff"/>
+      <stop offset=".55" stop-color="#4534ad"/><stop offset=".95" stop-color="#302970"/><stop offset="1" stop-color="#665ade"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#c5bfff"/><stop offset=".45" stop-color="#8a80fc"/><stop offset="1" stop-color="#4236ba"/>
+    </linearGradient>
+    <linearGradient id="wires">
+      <stop stop-color="#726bff" stop-opacity=".08"/><stop offset=".3" stop-color="#a497ff"/>
+      <stop offset=".72" stop-color="#8b8bff"/><stop offset="1" stop-color="#569fff" stop-opacity=".14"/>
+    </linearGradient>
+    <path id="face" d="M142 166L230 122Q250 112 270 122L358 166Q376 175 358 184L270 228Q250 238 230 228L142 184Q124 175 142 166Z"/>
+    <g id="server">
+      <path d="M133 175V202Q133 207 142 211L230 255Q250 265 270 255L358 211Q367 207 367 202V175" fill="url(#edge)" stroke="#958dff" stroke-width="1.2"/>
+      <use href="#face" fill="#373396" stroke="#afaaff" stroke-width="1.4"/>
+      <path d="M153 203l39 19" stroke="#292366" stroke-width="6" stroke-linecap="round"/>
+      <path d="M153 203l27 13" stroke="#b3a8ff" stroke-width="3" stroke-linecap="round"/>
+      <g fill="#65f3dc">
+        <ellipse cx="333" cy="211" rx="3" ry="3.7"/>
+        <ellipse cx="344" cy="205.5" rx="3" ry="3.7"/>
+      </g>
+    </g>
+    <g id="node">
+      <circle r="12" fill="currentColor" opacity=".12"/>
+      <circle r="6" fill="#272658" stroke="currentColor" stroke-width="1.8"/>
+      <circle r="2" fill="currentColor"/>
+    </g>
+  </defs>
+  <rect width="500" height="352" fill="url(#grid)" opacity=".6"/>
+  <ellipse cx="250" cy="220" rx="224" ry="124" fill="url(#glow)"/>
+  <g stroke="url(#wires)" stroke-width="1.4" stroke-linejoin="round">
+    <path d="M-5 232L96 181L250 104L406 182L508 131 M-15 177L60 215L176 157L92 115L-14 168 M-20 305L154 218L219 251L83 319"/>
+    <path d="M-14 54L129 126L216 83L146 48M355 161L438 119V74L506 40 M310 219L424 276L523 226 M360 203L420 233L505 190"/>
+    <path d="M-30 255L58 299L171 242L250 282L196 309L196 354M253 246L360 300L488 236L532 258"/>
+    <path d="M-10 123L90 173L250 93L336 136L505 51 M318 117L351 101V57L446 10" opacity=".54"/>
+  </g>
+  <g color="#aca3ff"><use href="#node" x="90" y="173"/><use href="#node" x="129" y="126"/><use href="#node" x="360" y="300"/><use href="#node" x="420" y="233"/></g>
+  <g color="#61e9e5"><use href="#node" x="438" y="119"/><use href="#node" x="58" y="299"/></g>
+  <use href="#server" y="27"/>
+  <use href="#server" y="-15"/>
+  <use href="#server" y="-57"/>
+  <use href="#face" y="-57" fill="url(#top)" stroke="#d6dbff" stroke-width="1.6"/>
+  <path d="M183 118H216L233 91L254 146L273 110L281 118H316" stroke="#5544bc" opacity=".5" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M183 116H216L233 89L254 144L273 108L281 116H316" stroke="#fafaff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

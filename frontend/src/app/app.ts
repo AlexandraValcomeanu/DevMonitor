@@ -1,6 +1,13 @@
-import { Component, signal } from '@angular/core';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
-import { LucideHistory, LucideLayoutDashboard, LucideMoon, LucideSun } from '@lucide/angular';
+import { Component, inject, signal } from '@angular/core';
+import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { AuthService } from './core/auth/auth.service';
+import {
+  LucideLogOut,
+  LucideHistory,
+  LucideLayoutDashboard,
+  LucideMoon,
+  LucideSun,
+} from '@lucide/angular';
 
 @Component({
   selector: 'app-root',
@@ -12,12 +19,33 @@ import { LucideHistory, LucideLayoutDashboard, LucideMoon, LucideSun } from '@lu
     LucideLayoutDashboard,
     LucideMoon,
     LucideSun,
+    LucideLogOut,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   host: { '[class.light]': 'light()' },
 })
 export class App {
+  private readonly auth = inject(AuthService);
+  private readonly router = inject(Router);
+  protected readonly user = this.auth.currentUser;
+  protected readonly signingOut = signal(false);
+  protected readonly logoutError = signal(false);
+
+  protected async signOut(): Promise<void> {
+    if (this.signingOut()) return;
+    this.signingOut.set(true);
+    this.logoutError.set(false);
+    try {
+      await this.auth.logout();
+    } catch {
+      this.logoutError.set(true);
+    } finally {
+      await this.router.navigateByUrl('/login', { replaceUrl: true });
+      this.signingOut.set(false);
+    }
+  }
+
   protected readonly light = signal(false);
 
   constructor() {

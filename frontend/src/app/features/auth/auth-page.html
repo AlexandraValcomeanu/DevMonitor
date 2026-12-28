@@ -1,0 +1,134 @@
+<div class="auth-layout">
+  <aside class="art" aria-hidden="true">
+    <img alt="" src="monitor-stack.svg" />
+    <div>
+      <p class="headline">Service health,<br /><span>at a glance.</span></p>
+      <p class="caption">Track availability and response times in one place.</p>
+    </div>
+  </aside>
+
+  <section class="auth-form" aria-labelledby="heading">
+    <h1 id="heading">{{ registering ? 'Create account' : 'Welcome back' }}</h1>
+    <p class="muted subtitle">
+      {{ registering ? 'Get started with DevMonitor.' : 'Sign in to your DevMonitor account.' }}
+    </p>
+
+    @if (created && !registering && !error()) {
+      <p class="notice ok" role="status">Account created. Sign in to continue.</p>
+    }
+    <form
+      [formGroup]="form"
+      (ngSubmit)="submit()"
+      [attr.aria-busy]="busy()"
+      (input)="error.set('')"
+    >
+      @if (registering) {
+        <div>
+          <label for="fullName">Full name</label>
+          <div class="field">
+            <svg lucideUserRound></svg>
+            <input
+              id="fullName"
+              type="text"
+              autocomplete="name"
+              formControlName="fullName"
+              placeholder="Your full name"
+              [readonly]="busy()"
+              required
+              [attr.aria-invalid]="fields.fullName.touched && fields.fullName.invalid"
+              aria-describedby="name-error"
+            />
+          </div>
+          @if (fields.fullName.touched && fields.fullName.invalid) {
+            <p class="hint failed" id="name-error" role="alert">
+              Enter a name between 2 and 120 characters.
+            </p>
+          }
+        </div>
+      }
+
+      <div>
+        <label for="email">Email address</label>
+        <div class="field">
+          <svg lucideMail></svg>
+          <input
+            id="email"
+            type="email"
+            autocomplete="username"
+            formControlName="email"
+            placeholder="you@example.com"
+            [readonly]="busy()"
+            required
+            [attr.aria-invalid]="fields.email.touched && fields.email.invalid"
+            aria-describedby="email-error"
+          />
+        </div>
+        @if (fields.email.touched && fields.email.invalid) {
+          <p class="hint failed" id="email-error" role="alert">Enter a valid email address.</p>
+        }
+      </div>
+
+      <div>
+        <label for="password">Password</label>
+        <div class="field">
+          <svg lucideLockKeyhole></svg>
+          <input
+            id="password"
+            formControlName="password"
+            [type]="visible() ? 'text' : 'password'"
+            [autocomplete]="registering ? 'new-password' : 'current-password'"
+            [readonly]="busy()"
+            required
+            [placeholder]="registering ? 'Create a password' : 'Enter your password'"
+            [attr.aria-invalid]="fields.password.touched && fields.password.invalid"
+            aria-describedby="password-hint"
+          />
+          <button
+            type="button"
+            class="reveal"
+            (click)="visible.set(!visible())"
+            [attr.aria-label]="visible() ? 'Hide password' : 'Show password'"
+          >
+            @if (visible()) {
+              <svg lucideEyeOff></svg>
+            } @else {
+              <svg lucideEye></svg>
+            }
+          </button>
+        </div>
+        @if (fields.password.touched && fields.password.invalid) {
+          <p class="hint failed" id="password-hint" role="alert">
+            @if (fields.password.hasError('tooManyBytes')) {
+              Password exceeds 72 bytes. Try fewer characters.
+            } @else if (registering) {
+              Use 12–72 characters, including at least one non-space character.
+            } @else {
+              Enter your password (up to 72 characters).
+            }
+          </p>
+        } @else if (registering) {
+          <p class="hint muted" id="password-hint">Use at least 12 characters.</p>
+        }
+      </div>
+
+      @if (error()) {
+        <p class="notice failed" role="alert">{{ error() }}</p>
+      }
+
+      <button type="submit" class="submit" [disabled]="busy()">
+        @if (busy()) {
+          {{ registering ? 'Creating account…' : 'Signing in…' }}
+        } @else {
+          {{ registering ? 'Create account' : 'Sign in' }} <svg lucideArrowRight></svg>
+        }
+      </button>
+    </form>
+
+    <p class="switch muted">
+      {{ registering ? 'Already have an account?' : 'New to DevMonitor?' }}
+      <a [routerLink]="busy() ? null : registering ? '/login' : '/register'">{{
+        registering ? 'Sign in' : 'Create account'
+      }}</a>
+    </p>
+  </section>
+</div>
