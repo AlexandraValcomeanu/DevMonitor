@@ -8,6 +8,7 @@ interface Session {
   readonly profile: UserProfile;
   readonly accessToken: string;
   readonly expiresAt: number;
+  readonly refreshAt: number;
 }
 
 const AUTH_URL = '/api/v1/auth';
@@ -15,12 +16,30 @@ const AUTH_URL = '/api/v1/auth';
 @Injectable({ providedIn: 'root' })
 export class AuthService {
   private readonly http = inject(HttpClient);
-  private readonly session = signal<Session | null>(null);
+  // undefined = first visit, null = already checked or explicitly signed out.
+  private readonly session = signal<Session | null | undefined>(undefined);
   private readonly timeout = environment.timeoutMs;
   private pendingSession?: Promise<UserProfile>;
   private pendingLogout?: Promise<void>;
 
   readonly currentUser = computed(() => this.session()?.profile ?? null);
+
+  readonly refreshAt = computed(() => this.session()?.refreshAt ?? null);
+
+  async ensureSession(): Promise<boolean> {
+    if (this.session() === null) return false;
+    if (this.validAccessToken()) return true;
+    try {
+      await this.refresh();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  discardToken(token: string): void {
+    if (this.session()?.accessToken === token) this.session.set(null);
+  }
 
   // Read the clock on every request. Time alone does not invalidate a computed signal.
   validAccessToken(): string | null {
@@ -65,13 +84,21 @@ export class AuthService {
         // The server may have set a cookie even if fetching the profile failed.
       }
     }
-    await firstValueFrom(this.post<void>('logout', null));
+    const revoke = () => firstValueFrom(this.post<void>('logout', null));
+    await this.withSessionLock(revoke);
+  }
+
+  // Serialize cookie rotations across tabs when the Web Locks API is available.
+  private async withSessionLock<T>(task: () => Promise<T>): Promise<T> {
+    if (!navigator.locks) return task();
+    return await navigator.locks.request('devmonitor-session', task);
   }
 
   private startSession(
     action: 'login' | 'refresh',
     body: LoginRequest | null,
   ): Promise<UserProfile> {
+    const previousId = this.currentUser()?.id;
     const request = this.post<LoginResponse>(action, body).pipe(
       switchMap(({ accessToken, tokenType, expiresIn }) => {
         if (
@@ -84,19 +111,23 @@ export class AuthService {
         }
 
         const expiresAt = Date.now() + expiresIn * 1000;
+        const refreshAt = expiresAt - Math.min(60_000, expiresIn * 100);
         return this.http
           .get<UserProfile>(AUTH_URL + '/me', {
             headers: { Authorization: 'Bearer ' + accessToken },
             timeout: this.timeout,
             cache: 'no-store',
           })
-          .pipe(map((profile) => ({ profile, accessToken, expiresAt })));
+          .pipe(map((profile) => ({ profile, accessToken, expiresAt, refreshAt })));
       }),
     );
 
-    this.pendingSession = firstValueFrom(request)
+    this.pendingSession = this.withSessionLock(() => firstValueFrom(request))
       .then((session) => {
         if (this.pendingLogout) throw new Error('Sign-out is in progress.');
+        if (action === 'refresh' && previousId != null && previousId !== session.profile.id) {
+          throw new Error('The active account changed in another tab.');
+        }
         this.session.set(session);
         return session.profile;
       })

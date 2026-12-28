@@ -12,15 +12,16 @@ describe('Authentication pages', () => {
   const auth = {
     login: vi.fn(),
     register: vi.fn(),
-    refresh: vi.fn(),
+    ensureSession: vi.fn(),
+    refreshAt: () => null,
     currentUser: vi.fn(),
-    validAccessToken: vi.fn(),
   };
   let harness: RouterTestingHarness;
   let router: Router;
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    auth.ensureSession.mockResolvedValue(false);
     TestBed.configureTestingModule({
       providers: [
         provideRouter(routes),
@@ -46,24 +47,30 @@ describe('Authentication pages', () => {
   }
 
   it('redirects an anonymous visitor from history to login', async () => {
-    auth.refresh.mockRejectedValue(new HttpErrorResponse({ status: 401 }));
+    auth.ensureSession.mockResolvedValue(false);
     await harness.navigateByUrl('/history');
     expect(router.url).toBe('/login');
-    expect(auth.refresh).toHaveBeenCalledOnce();
+    expect(auth.ensureSession).toHaveBeenCalled();
   });
 
   it('opens the requested page after restoring the session', async () => {
-    auth.refresh.mockResolvedValue({});
+    auth.ensureSession.mockResolvedValue(true);
     await harness.navigateByUrl('/history');
-    expect(auth.refresh).toHaveBeenCalledOnce();
+    expect(auth.ensureSession).toHaveBeenCalled();
     expect(router.url).toBe('/history');
   });
 
-  it('does not rotate a valid access token during navigation', async () => {
-    auth.validAccessToken.mockReturnValue('test-only');
+  it('allows navigation within the dashboard for an active session', async () => {
+    auth.ensureSession.mockResolvedValue(true);
     await harness.navigateByUrl('/');
     await harness.navigateByUrl('/history');
-    expect(auth.refresh).not.toHaveBeenCalled();
+    expect(router.url).toBe('/history');
+  });
+
+  it.each(['/login', '/register'])('redirects a restored session away from %s', async (path) => {
+    auth.ensureSession.mockResolvedValue(true);
+    await harness.navigateByUrl(path);
+    expect(router.url).toBe('/');
   });
 
   it('blocks an invalid email and an empty password', async () => {
@@ -114,7 +121,7 @@ describe('Authentication pages', () => {
     fill('password', 'incorrect');
     await submit();
     expect(harness.routeNativeElement!.textContent).toContain('Incorrect email or password');
-    auth.validAccessToken.mockReturnValue('test-only');
+    auth.ensureSession.mockResolvedValue(true);
     fill('password', account.password);
     await submit();
     expect(auth.login).toHaveBeenLastCalledWith({
